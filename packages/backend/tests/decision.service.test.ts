@@ -41,6 +41,7 @@ describe("evaluateDecision - required-field rules", () => {
     expect(result.recommendation).toBe("ESCALATED");
   });
 
+  
   it("treats a whitespace-only required field as missing", () => {
     const result = evaluateDecision(
       [makeRule()],
@@ -50,7 +51,38 @@ describe("evaluateDecision - required-field rules", () => {
     expect(result.ruleResults[0].status).toBe("MISSING_INFO");
     expect(result.recommendation).toBe("ESCALATED");
   });
+
+  it("supports the required operator used by production rules", () => {
+    const result = evaluateDecision(
+      [makeRule({ operator: "required" })],
+      { applicant_name: "Jane Doe" }
+    );
+
+    expect(result.ruleResults[0].status).toBe("PASS");
+    expect(result.recommendation).toBe("APPROVED");
+  });
+
+  it("escalates when an exists operator receives Unknown", () => {
+    const result = evaluateDecision(
+      [makeRule({ operator: "exists" })],
+      { applicant_name: "Unknown" }
+    );
+
+    expect(result.ruleResults[0].status).toBe("MISSING_INFO");
+    expect(result.recommendation).toBe("ESCALATED");
+  });
+
+  it("escalates when a required operator receives Unknown", () => {
+    const result = evaluateDecision(
+      [makeRule({ operator: "required" })],
+      { applicant_name: "Unknown" }
+    );
+
+    expect(result.ruleResults[0].status).toBe("MISSING_INFO");
+    expect(result.recommendation).toBe("ESCALATED");
+  });
 });
+
 
 describe("evaluateDecision - numeric-threshold rules", () => {
   const numericRule = makeRule({
@@ -189,3 +221,129 @@ describe("evaluateDecision - recommendation rules", () => {
     expect(result.recommendation).toBe("ESCALATED");
   });
 });
+describe("evaluateDecision - organisation registration", () => {
+  const registrationRule = makeRule({
+    name: "Organisation must be registered",
+    target_field: "organisation_registered",
+    operator: "=",
+    threshold_json: '"Yes"',
+  });
+
+  it("passes when the organisation is registered", () => {
+    const result = evaluateDecision(
+      [registrationRule],
+      { organisation_registered: "Yes" }
+    );
+
+    expect(result.ruleResults[0].status).toBe("PASS");
+    expect(result.recommendation).toBe("APPROVED");
+  });
+
+  it("fails when the organisation is not registered", () => {
+    const result = evaluateDecision(
+      [registrationRule],
+      { organisation_registered: "No" }
+    );
+
+    expect(result.ruleResults[0].status).toBe("FAIL");
+    expect(result.recommendation).toBe("DENIED");
+  });
+
+  it("escalates when registration status is unknown", () => {
+    const result = evaluateDecision(
+      [registrationRule],
+      { organisation_registered: "Unknown" }
+    );
+
+    expect(result.ruleResults[0].status).toBe("MISSING_INFO");
+    expect(result.recommendation).toBe("ESCALATED");
+  });
+});
+
+describe("evaluateDecision - invalid rule configurations", () => {
+  it("escalates an unsupported required-field operator", () => {
+    const result = evaluateDecision(
+      [
+        makeRule({
+          operator: "unsupported",
+        }),
+      ],
+      { applicant_name: "Jane Doe" }
+    );
+
+    expect(result.recommendation).toBe("ESCALATED");
+    expect(result.ruleResults).toHaveLength(1);
+    expect(result.ruleResults[0].status).toBe("MISSING_INFO");
+  });
+
+  it("escalates an unsupported numeric operator", () => {
+    const result = evaluateDecision(
+      [
+        makeRule({
+          rule_type: "numeric-threshold",
+          target_field: "funding",
+          operator: "unsupported",
+          threshold_json: "10000",
+        }),
+      ],
+      { funding: 12000 }
+    );
+
+    expect(result.recommendation).toBe("ESCALATED");
+    expect(result.ruleResults).toHaveLength(1);
+    expect(result.ruleResults[0].status).toBe("MISSING_INFO");
+  });
+
+  it("escalates an unsupported date operator", () => {
+    const result = evaluateDecision(
+      [
+        makeRule({
+          rule_type: "date-condition",
+          target_field: "submission_date",
+          operator: "unsupported",
+          threshold_json: '"2026-01-01"',
+        }),
+      ],
+      { submission_date: "2026-02-15" }
+    );
+
+    expect(result.recommendation).toBe("ESCALATED");
+    expect(result.ruleResults).toHaveLength(1);
+    expect(result.ruleResults[0].status).toBe("MISSING_INFO");
+  });
+
+  it("escalates when numeric threshold JSON is invalid", () => {
+    const result = evaluateDecision(
+      [
+        makeRule({
+          rule_type: "numeric-threshold",
+          target_field: "funding",
+          operator: ">=",
+          threshold_json: "not-valid-json",
+        }),
+      ],
+      { funding: 12000 }
+    );
+
+    expect(result.recommendation).toBe("ESCALATED");
+    expect(result.ruleResults[0].status).toBe("MISSING_INFO");
+  });
+
+  it("escalates when equality threshold JSON is invalid", () => {
+    const result = evaluateDecision(
+      [
+        makeRule({
+          rule_type: "required-field",
+          target_field: "organisation_registered",
+          operator: "=",
+          threshold_json: "not-valid-json",
+        }),
+      ],
+      { organisation_registered: "Yes" }
+    );
+
+    expect(result.recommendation).toBe("ESCALATED");
+    expect(result.ruleResults[0].status).toBe("MISSING_INFO");
+  });
+});
+

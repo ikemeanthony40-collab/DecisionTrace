@@ -1,11 +1,6 @@
-import dotenv from "dotenv";
-import { resolve } from "node:path";
-import { Pool } from "pg";
 
-// Load the project-root environment variables
-dotenv.config({
-  path: resolve(process.cwd(), "../../.env"),
-});
+import "../config/env.js";
+import { Pool } from "pg";
 
 const connectionString = process.env.DATABASE_URL;
 

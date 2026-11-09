@@ -28,3 +28,8 @@ App.backup.txt
 # TypeScript build cache
 *.tsbuildinfo
 /database-backup-*/
+# PostgreSQL database backups
+/postgres-backup-*/
+
+# Local UI backups
+/ui-backup-*/

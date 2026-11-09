@@ -13,7 +13,121 @@ export const decisionRouter = Router();
 
 const submitSchema = z.object({
   policyId: z.string().uuid(),
-  applicantData: z.record(z.string(), z.unknown()),
+  applicantData: z.record(z.string(), z.unknown()).superRefine((data, ctx) => {
+    const registrationStatus = data.organisation_registered;
+    const organisationName = data.organisation_name;
+    const applicantCategory = data.applicant_category;
+
+    // Preserve compatibility with older applications.
+    if (applicantCategory === undefined) {
+      if (
+        registrationStatus === "Yes" &&
+        (typeof organisationName !== "string" ||
+          organisationName.trim().length < 2)
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["organisation_name"],
+          message: "Enter the registered organisation name.",
+        });
+      }
+
+      if (
+        registrationStatus !== "Yes" &&
+        registrationStatus !== "No" &&
+        registrationStatus !== "Unknown"
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["organisation_registered"],
+          message: "Select a valid organisation registration status.",
+        });
+      }
+
+      return;
+    }
+
+    // Validate the new applicant categories.
+    if (
+      applicantCategory !== "individual" &&
+      applicantCategory !== "organisation"
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["applicant_category"],
+        message: "Select an individual or organisation applicant category.",
+      });
+
+      return;
+    }
+
+    if (
+      typeof data.country !== "string" ||
+      data.country.trim().length < 2
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["country"],
+        message: "Enter the applicant's country.",
+      });
+    }
+
+    if (applicantCategory === "individual") {
+      if (registrationStatus !== "Not applicable") {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["organisation_registered"],
+          message: "Registration must be marked not applicable for individual applicants.",
+        });
+      }
+
+      return;
+    }
+
+    // Organisation applicants must identify their legal form.
+    if (
+      typeof data.legal_form !== "string" ||
+      data.legal_form.trim().length < 2
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["legal_form"],
+        message: "Select or enter the organisation's legal form.",
+      });
+    }
+
+    const validOrganisationStatuses = [
+      "Yes",
+      "No",
+      "Unknown",
+      "Not applicable",
+    ];
+
+    if (
+      typeof registrationStatus !== "string" ||
+      !validOrganisationStatuses.includes(registrationStatus)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["organisation_registered"],
+        message: "Select a valid organisation registration status.",
+      });
+
+      return;
+    }
+
+    if (
+      registrationStatus === "Yes" &&
+      (typeof organisationName !== "string" ||
+        organisationName.trim().length < 2)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["organisation_name"],
+        message: "Enter the registered organisation name.",
+      });
+    }
+  }),
 });
 
 const reviewSchema = z.object({
@@ -58,9 +172,20 @@ decisionRouter.post(
         return;
       }
 
+            const applicantData = { ...parsed.data.applicantData };
+
+      delete applicantData.organisation_verification_status;
+      delete applicantData.organisation_verification_evidence;
+
+      if (applicantData.organisation_registered === "Yes") {
+        applicantData.organisation_verification_status = "Unverified";
+        applicantData.organisation_verification_evidence =
+          "Organisation name supplied by applicant. Independent verification has not yet been performed.";
+      }
+
       const result = await submitCase({
         policyId: parsed.data.policyId,
-        applicantData: parsed.data.applicantData,
+        applicantData,
         submittedBy: req.user!.id,
       });
 
@@ -89,25 +214,29 @@ decisionRouter.get(
   "/review-queue",
   requireAuthentication,
   requireRole("reviewer"),
-  async (_req, res, next) => {
+  async (req, res, next) => {
     try {
-      const result = await pool.query(
+            const result = await pool.query(
         `SELECT
            d.id AS decision_id,
            d.case_id,
            d.policy_version_id,
+           p.title AS policy_title,
            d.recommendation,
            d.escalation_reasons_json,
            d.created_at AS decision_created_at,
            c.applicant_data_json,
            c.submitted_at,
-           p.title AS policy_title
+           ra.action AS review_action,
+           ra.reason AS review_reason,
+           ra.created_at AS review_created_at,
+           u.username AS reviewer_username
          FROM decisions d
          JOIN cases c ON c.id = d.case_id
          JOIN policies p ON p.id = d.policy_version_id
          LEFT JOIN review_actions ra ON ra.decision_id = d.id
+         LEFT JOIN users u ON u.id = ra.reviewer_id
          WHERE d.recommendation = 'ESCALATED'
-           AND ra.id IS NULL
          ORDER BY d.created_at ASC, d.id ASC`
       );
 
@@ -146,11 +275,13 @@ decisionRouter.get(
            d.case_id,
            d.recommendation,
            d.created_at AS decision_created_at,
+           c.applicant_data_json,
            ra.action AS review_action,
            ra.reason AS review_reason,
            ra.created_at AS review_created_at,
            u.username AS reviewer_username
          FROM decisions d
+         JOIN cases c ON c.id = d.case_id
          LEFT JOIN review_actions ra ON ra.decision_id = d.id
          LEFT JOIN users u ON u.id = ra.reviewer_id
          ORDER BY d.created_at DESC, d.id DESC`
@@ -164,6 +295,7 @@ decisionRouter.get(
           caseId: row.case_id,
           recommendation: row.recommendation,
           decisionCreatedAt: row.decision_created_at,
+          applicantData: JSON.parse(row.applicant_data_json),
           reviewAction: row.review_action,
           reviewOutcome:
             row.review_action === "APPROVE"
@@ -182,7 +314,6 @@ decisionRouter.get(
     }
   }
 );
-
 // Record a reviewer action without changing the machine recommendation.
 decisionRouter.post(
   "/:decisionId/review",
@@ -203,36 +334,41 @@ decisionRouter.post(
         return;
       }
 
-      const decisionResult = await pool.query(
-        `SELECT id, recommendation
-         FROM decisions
-         WHERE id = $1`,
-        [req.params.decisionId]
-      );
-
-      const decision = decisionResult.rows[0] as
-        | { id: string; recommendation: string }
-        | undefined;
-
-      if (!decision) {
-        res.status(404).json({ error: "Decision not found." });
-        return;
-      }
-
-      if (decision.recommendation !== "ESCALATED") {
-        res.status(409).json({
-          error: "Only escalated decisions can be reviewed.",
-        });
-        return;
-      }
-
       const actionId = randomUUID();
       const now = new Date().toISOString();
       const reason = parsed.data.reason;
       const client = await pool.connect();
 
+      let decision: { id: string; recommendation: string } | undefined;
+
       try {
         await client.query("BEGIN");
+
+        const decisionResult = await client.query(
+          `SELECT id, recommendation
+           FROM decisions
+           WHERE id = $1
+           FOR UPDATE`,
+          [req.params.decisionId]
+        );
+
+        decision = decisionResult.rows[0] as
+          | { id: string; recommendation: string }
+          | undefined;
+
+        if (!decision) {
+          await client.query("ROLLBACK");
+          res.status(404).json({ error: "Decision not found." });
+          return;
+        }
+
+        if (decision.recommendation !== "ESCALATED") {
+          await client.query("ROLLBACK");
+          res.status(409).json({
+            error: "Only escalated decisions can be reviewed.",
+          });
+          return;
+        }
 
         await client.query(
           `INSERT INTO review_actions
@@ -301,11 +437,11 @@ decisionRouter.post(
     }
   }
 );
-
 // Retrieve a decision with its saved rule snapshots, results and review.
 decisionRouter.get(
   "/:decisionId",
   requireAuthentication,
+  requireRole("administrator"),
   async (req, res, next) => {
     try {
       const decisionResult = await pool.query(

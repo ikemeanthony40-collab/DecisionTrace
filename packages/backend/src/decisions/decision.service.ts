@@ -71,6 +71,7 @@ function parseThreshold(value: string | null): unknown {
   }
 }
 
+
 export function evaluateDecision(
   rules: EvaluationRule[],
   applicantData: Record<string, unknown>
@@ -93,38 +94,141 @@ export function evaluateDecision(
 
     const value = applicantData[rule.target_field];
 
-    if (isMissing(value)) {
+    const markMissingInfo = (
+      explanation: string,
+      reason: string
+    ): void => {
       ruleResults.push({
         ruleId: rule.id,
         ruleName: rule.name,
         status: "MISSING_INFO",
         observedValue: value ?? null,
-        explanation: `Required information for "${rule.target_field}" is missing.`,
+        explanation,
       });
 
-      escalationReasons.push(
+      escalationReasons.push(reason);
+    };
+
+    if (isMissing(value)) {
+      markMissingInfo(
+        `Required information for "${rule.target_field}" is missing.`,
         `Missing information: ${rule.target_field}.`
       );
 
       continue;
     }
 
-    if (rule.rule_type === "required-field") {
-      ruleResults.push({
-        ruleId: rule.id,
-        ruleName: rule.name,
-        status: "PASS",
-        observedValue: value,
-        explanation: `"${rule.target_field}" has been supplied.`,
-      });
+    if (value === "Unknown") {
+      markMissingInfo(
+        `The value of "${rule.target_field}" is unknown and requires human review.`,
+        `Unable to verify: ${rule.target_field}.`
+      );
 
       continue;
     }
 
-    const threshold = parseThreshold(rule.threshold_json);
+    if (rule.rule_type === "required-field") {
+      if (
+        rule.operator === "required" ||
+        rule.operator === "exists"
+      ) {
+        ruleResults.push({
+          ruleId: rule.id,
+          ruleName: rule.name,
+          status: "PASS",
+          observedValue: value,
+          explanation: `"${rule.target_field}" has been supplied.`,
+        });
+
+        continue;
+      }
+
+      if (rule.operator === "=" || rule.operator === "!=") {
+        let expected: unknown;
+
+        try {
+          expected = parseThreshold(rule.threshold_json);
+        } catch {
+          markMissingInfo(
+            `The threshold configuration for "${rule.name}" is invalid.`,
+            `Invalid threshold configuration: ${rule.name}.`
+          );
+
+          continue;
+        }
+
+        if (typeof expected !== "string" || typeof value !== "string") {
+          markMissingInfo(
+            `A valid text value is required for "${rule.target_field}".`,
+            `Unable to verify: ${rule.target_field}.`
+          );
+
+          continue;
+        }
+
+        const matches = value === expected;
+        const passed = rule.operator === "=" ? matches : !matches;
+
+        ruleResults.push({
+          ruleId: rule.id,
+          ruleName: rule.name,
+          status: passed ? "PASS" : "FAIL",
+          observedValue: value,
+          explanation: passed
+            ? `"${rule.target_field}" satisfies the required condition.`
+            : `"${rule.target_field}" does not satisfy the required condition.`,
+        });
+
+        continue;
+      }
+
+      markMissingInfo(
+        `The required-field rule "${rule.name}" uses an unsupported operator.`,
+        `Rule "${rule.name}" uses an unsupported required-field operator.`
+      );
+
+      continue;
+    }
+
+    if (
+      rule.rule_type !== "numeric-threshold" &&
+      rule.rule_type !== "date-condition"
+    ) {
+      markMissingInfo(
+        `Rule "${rule.name}" uses an unsupported rule type.`,
+        `Rule "${rule.name}" uses an unsupported rule type.`
+      );
+
+      continue;
+    }
+
+    const supportedOperators = [">=", "<=", ">", "<"];
+
+    if (!supportedOperators.includes(rule.operator)) {
+      markMissingInfo(
+        `Rule "${rule.name}" uses an unsupported operator.`,
+        `Rule "${rule.name}" uses an unsupported operator.`
+      );
+
+      continue;
+    }
+
+    let threshold: unknown;
+
+    try {
+      threshold = parseThreshold(rule.threshold_json);
+    } catch {
+      markMissingInfo(
+        `The threshold configuration for "${rule.name}" is invalid.`,
+        `Invalid threshold configuration: ${rule.name}.`
+      );
+
+      continue;
+    }
 
     if (threshold === null || threshold === undefined) {
-      escalationReasons.push(
+      markMissingInfo(
+        `Rule "${rule.name}" has no usable threshold.`,
         `Rule "${rule.name}" has no usable threshold.`
       );
 
@@ -133,17 +237,10 @@ export function evaluateDecision(
 
     if (rule.rule_type === "numeric-threshold") {
       if (!isStrictNumber(value) || !isStrictNumber(threshold)) {
-        escalationReasons.push(
+        markMissingInfo(
+          `A valid number is required for "${rule.target_field}".`,
           `Rule "${rule.name}" requires a valid numeric value.`
         );
-
-        ruleResults.push({
-          ruleId: rule.id,
-          ruleName: rule.name,
-          status: "MISSING_INFO",
-          observedValue: value,
-          explanation: `A valid number is required for "${rule.target_field}".`,
-        });
 
         continue;
       }
@@ -155,9 +252,7 @@ export function evaluateDecision(
             ? value <= threshold
             : rule.operator === ">"
               ? value > threshold
-              : rule.operator === "<"
-                ? value < threshold
-                : false;
+              : value < threshold;
 
       ruleResults.push({
         ruleId: rule.id,
@@ -174,17 +269,10 @@ export function evaluateDecision(
 
     if (rule.rule_type === "date-condition") {
       if (!isRealIsoDate(value) || !isRealIsoDate(threshold)) {
-        escalationReasons.push(
+        markMissingInfo(
+          `A valid date is required for "${rule.target_field}".`,
           `Rule "${rule.name}" requires a valid YYYY-MM-DD date.`
         );
-
-        ruleResults.push({
-          ruleId: rule.id,
-          ruleName: rule.name,
-          status: "MISSING_INFO",
-          observedValue: value,
-          explanation: `A valid date is required for "${rule.target_field}".`,
-        });
 
         continue;
       }
@@ -196,9 +284,7 @@ export function evaluateDecision(
             ? value <= threshold
             : rule.operator === ">"
               ? value > threshold
-              : rule.operator === "<"
-                ? value < threshold
-                : false;
+              : value < threshold;
 
       ruleResults.push({
         ruleId: rule.id,
@@ -212,10 +298,6 @@ export function evaluateDecision(
 
       continue;
     }
-
-    escalationReasons.push(
-      `Rule "${rule.name}" uses an unsupported rule type.`
-    );
   }
 
   const hasFailure = ruleResults.some(

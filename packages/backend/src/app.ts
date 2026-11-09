@@ -1,6 +1,5 @@
 
-import dotenv from "dotenv";
-import { resolve } from "node:path";
+import "./config/env.js";
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
@@ -12,39 +11,64 @@ import {
 } from "./auth/auth.middleware.js";
 import { policyRouter } from "./policies/policy.routes.js";
 import { decisionRouter } from "./decisions/decision.routes.js";
-
-// Load the project-root .env file.
-dotenv.config({
-  path: resolve(process.cwd(), "../../.env"),
-});
-
+import { verificationRouter } from "./verification/verification.routes.js";
+import "./verification/verification.bootstrap.js";
 export const app = express();
+
 
 const allowedOrigins = (process.env.FRONTEND_URL ?? "")
   .split(",")
   .map((origin) => origin.trim())
   .filter(Boolean);
 
+const isDevelopment = process.env.NODE_ENV === "development";
+
+function isLocalDevelopmentOrigin(origin: string): boolean {
+  try {
+    const url = new URL(origin);
+
+    return (
+      url.protocol === "http:" &&
+      ["localhost", "127.0.0.1", "[::1]", "::1"].includes(url.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
 app.use(helmet());
 
 app.use(
   cors({
     origin: (origin, callback) => {
-      if (
-        !origin ||
-        allowedOrigins.length === 0 ||
-        allowedOrigins.includes(origin)
-      ) {
+      // Requests without an Origin header are not browser CORS requests.
+      if (!origin) {
         callback(null, true);
-      } else {
-        callback(null, false);
+        return;
       }
+
+      // Explicitly configured frontend origins are allowed.
+      if (allowedOrigins.includes(origin)) {
+        callback(null, true);
+        return;
+      }
+
+      // Permit loopback origins only during development.
+      if (isDevelopment && isLocalDevelopmentOrigin(origin)) {
+        callback(null, true);
+        return;
+      }
+
+      // Reject unapproved browser origins.
+      callback(null, false);
     },
   })
 );
+
 app.use(express.json({ limit: "100kb" }));
 app.use("/api/policies", policyRouter);
 app.use("/api/decisions", decisionRouter);
+app.use("/api/verification", verificationRouter);
 
 app.get("/api/health", (_req, res) => {
   res.json({

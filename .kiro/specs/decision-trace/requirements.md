@@ -2,9 +2,9 @@
 
 ## Introduction
 
-DecisionTrace is a web application that evaluates case submissions against a written policy document, explains each finding with traceable evidence, identifies missing information, and routes uncertain cases to human review. The initial demonstration uses fictional grant eligibility policies.
+ExecutionVerifier is a web application that evaluates case submissions against a written policy document, explains each finding with traceable evidence, identifies missing information, and routes uncertain cases to human review. The initial demonstration uses fictional grant eligibility policies.
 
-DecisionTrace is a decision-support tool. It assists administrators and reviewers in making policy-based decisions; it does not replace professional judgment or legal advice.
+ExecutionVerifier is a decision-support tool. It assists administrators and reviewers in making policy-based decisions; it does not replace professional judgment or legal advice.
 
 The minimum viable product (MVP) covers the core evaluation pipeline: policy ingestion, case submission, deterministic rule evaluation, a decision record with evidence, a review queue, and an audit history. AI-assisted rule extraction is identified as a post-MVP enhancement that requires separate provider access and configuration approval before implementation begins.
 
@@ -36,7 +36,7 @@ The minimum viable product (MVP) covers the core evaluation pipeline: policy ing
 - **Rule_Extraction**: The process of converting Policy text into structured Policy_Rules. In the MVP this is performed manually by the Administrator; AI-assisted extraction is a post-MVP enhancement.
 - **Extracted_Rule**: A Policy_Rule that has been parsed from Policy text but not yet verified by a Reviewer. Displayed with a distinct visual indicator. Evaluations that include any Extracted_Rule are automatically ESCALATED.
 - **Validated_Rule**: A Policy_Rule that a Reviewer has confirmed is an accurate representation of the Policy text. Only Validated_Rules may contribute to APPROVED or DENIED recommendations.
-- **SQLite**: The local relational database used for persistence in the MVP.
+- **PostgreSQL**: The relational database used for application persistence. The backend accesses it through the `pg` package.
 - **JWT**: JSON Web Token used for session authentication.
 
 ---
@@ -210,7 +210,7 @@ The minimum viable product (MVP) covers the core evaluation pipeline: policy ing
 
 1. WHEN a backend API request fails, THE System SHALL display a human-readable error message that does not expose internal stack traces or database details.
 2. WHEN a form submission fails validation, THE System SHALL highlight each invalid field with a descriptive inline error and preserve the user's input.
-3. IF the SQLite database is unavailable at startup, THEN THE System SHALL log the error to the console and display a maintenance notice on the frontend.
+3. IF the database is unavailable at startup, THEN THE System SHALL log the error to the console and display a maintenance notice on the frontend.
 4. THE System SHALL return HTTP 400 for malformed request payloads and HTTP 500 for unhandled server errors, each with a JSON error body containing a machine-readable code and a human-readable message.
 5. WHEN a network timeout occurs during Case evaluation, THE System SHALL display a timeout message and preserve the submitted Case data for resubmission.
 
@@ -269,9 +269,9 @@ The following conventions apply to the MVP implementation and are chosen to mini
 
 - **Repository structure**: Single monorepo using pnpm workspaces with `packages/frontend` and `packages/backend` directories.
 - **Frontend**: Vite + React + TypeScript.
-- **Backend**: Node.js + Express + better-sqlite3.
+- **Backend**: Node.js + Express + PostgreSQL (via the `pg` package).
 - **Testing**: Vitest for all tests (frontend and backend); tests run with `pnpm test` (single execution, no watch mode).
-- **Windows compatibility**: All setup and test commands must work on Windows PowerShell without additional Unix tools. The README must include step-by-step Windows setup instructions covering Node.js installation, pnpm installation, dependency installation, database seeding, and running the development server.
+- **Windows compatibility**: All setup and test commands must work on Windows PowerShell without additional Unix tools. The README must include step-by-step Windows setup instructions covering Node.js installation, pnpm installation, dependency installation, PostgreSQL connection configuration through DATABASE_URL, provisioning the PostgreSQL schema using the project's approved procedure, and running the development server and test suite.
 
 ---
 

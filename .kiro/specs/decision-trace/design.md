@@ -1,8 +1,8 @@
-﻿# Design Document — DecisionTrace
+﻿# Design Document — ExecutionVerifier
 
 ## Overview
 
-DecisionTrace is a Node.js/Express backend that evaluates case submissions against a structured policy's rules, produces an immutable decision record with per-rule evidence, and routes uncertain cases to a human review queue. All business logic is deterministic and self-contained; no external AI or network service is required at runtime.
+ExecutionVerifier is a Node.js/Express backend that evaluates case submissions against a structured policy's rules, produces an immutable decision record with per-rule evidence, and routes uncertain cases to a human review queue. All business logic is deterministic and self-contained; no external AI or network service is required at runtime.
 
 This document describes the **currently implemented** backend. Features that are designed but not yet implemented are clearly marked **Proposed**.
 
@@ -17,7 +17,7 @@ This document describes the **currently implemented** backend. Features that are
 | Runtime | Node.js (ESM, `"type": "module"`) | Implemented |
 | Framework | Express 5 | Implemented |
 | Language | TypeScript 5 | Implemented |
-| Database | SQLite via `better-sqlite3` ^13.0.3 | Implemented |
+| Database | PostgreSQL via `pg` ^8.23.1 | Implemented |
 | Auth | `jsonwebtoken` ^9.0.3 + `bcryptjs` ^3.0.3 | Implemented |
 | Validation | `zod` ^4.6.7 | Implemented |
 | Test runner | Vitest ^3.2.4 | Implemented |
@@ -71,7 +71,9 @@ packages/backend/
 |   |   +-- auth.service.ts
 |   |   +-- auth.middleware.ts
 |   +-- db/
-|   |   +-- database.ts               <- better-sqlite3 singleton, DDL, pragmas
+|   |   +-- postgres.ts                <- Active PostgreSQL connection pool
+|   |   +-- postgres-schema.ts         <- PostgreSQL schema definitions
+|   |   +-- database.ts               <- Legacy SQLite implementation; not used by active routes or services
 |   |   +-- seed.ts                   <- Greenleaf policy seed script
 |   +-- decisions/
 |   |   +-- decision.service.ts       <- evaluateDecision() pure function
@@ -88,8 +90,7 @@ packages/backend/
 |       +-- review.test.ts
 |
 +-- vitest.config.ts                  <- Single Vitest config for this package
-+-- data/
-|   +-- decisiontrace.sqlite          <- Live database (gitignored; never touched by tests)
+
 +-- tsconfig.json
 +-- package.json
 ```
@@ -274,7 +275,7 @@ interface AuditEvent {
 
 ## Database Schema
 
-The schema is created idempotently at startup. Pragmas applied: `foreign_keys = ON`, `journal_mode = WAL`, `busy_timeout = 5000`.
+The schema is created idempotently at startup.
 
 ```sql
 -- Users: two roles ('administrator', 'reviewer'). Passwords bcrypt-hashed (cost 12).
@@ -527,17 +528,19 @@ db.transaction():
   INSERT audit_events   (event_type: 'review-action-taken')
 ```
 
-**Duplicate review detection:** `better-sqlite3` ^13 raises an error with `err.code === 'SQLITE_CONSTRAINT_UNIQUE'` and `err.message` containing `'UNIQUE constraint failed: review_actions.decision_id'` when a second review is attempted. The route handler translates this specific error to HTTP 409. Any other database error is passed to the global handler (HTTP 500).
+**Duplicate review detection:** PostgreSQL reports a unique-constraint violation with error code `23505`. The route handler identifies a duplicate review only when the violated constraint is `review_actions_decision_id_key`, returning HTTP 409. Any other database error is passed to the global handler (HTTP 500).
 
 ```typescript
+interface PostgresError extends Error {
+  code?: string;
+  constraint?: string;
+}
+
 function isDuplicateReviewError(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null || !('code' in error)) return false;
-  const code = (error as { code?: string }).code;
-  const message = error instanceof Error ? error.message : '';
-  return (
-    code === 'SQLITE_CONSTRAINT_UNIQUE' &&
-    message.includes('review_actions.decision_id')
-  );
+  if (typeof error !== "object" || error === null || !("code" in error)) return false;
+  const pgError = error as PostgresError;
+  return pgError.code === "23505" &&
+    pgError.constraint === "review_actions_decision_id_key";
 }
 ```
 
@@ -615,7 +618,7 @@ All routes require `Authorization: Bearer <token>` except `/api/auth/login` and 
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
-| GET | `/api/health` | None | `{ status: 'ok', application: 'DecisionTrace API' }` |
+| GET | `/api/health` | None | `{ status: 'ok', application: 'ExecutionVerifier API' }` |
 
 ---
 
@@ -686,46 +689,29 @@ Each `submitCase` call captures an immutable snapshot of every non-retired rule 
 
 ### Configuration
 
-**Vitest config — `packages/backend/vitest.config.ts`:**
+**Vitest configuration — `packages/backend/vitest.config.ts`:**
 
-```typescript
-import { defineConfig } from 'vitest/config';
+The backend configuration loads environment variables from the root `.env.test` file before test files are imported. It requires `DATABASE_URL`, uses the Node environment, and includes test files matching `tests/**/*.test.ts`. File parallelism is disabled and the test timeout is 10 seconds.
 
-export default defineConfig({
-  test: {
-    include: ['tests/**/*.test.ts'],
-    environment: 'node',
-    isolate: true,
-    env: {
-      DATABASE_PATH: ':memory:',
-      JWT_SECRET: 'test-secret-at-least-32-characters-long',
-    },
-  },
-});
-```
+The test environment supplies a dedicated JWT secret. Database connection settings come from `.env.test`; the Vitest configuration does not set `DATABASE_PATH` or create an in-memory SQLite database.
 
 `packages/backend/package.json` test script: `"test": "vitest run"`.
 
 Root `package.json`: `"test": "pnpm -r --if-present test"`.
-
 ### Root `pnpm test` and the Frontend Package
 
-> **Correction 4 — Proposed adjustment:** Running `pnpm test` at the monorepo root executes `pnpm -r --if-present test`, which runs the `test` script in every package that defines one. The frontend `package.json` currently has `"test": "vitest run"`. Because the frontend has no test files, `vitest run` exits with code 1 ("No test files found"), causing the root command to fail even when all backend tests pass.
->
-> **Proposed fix (not yet implemented):** Change the frontend test script to `"test": "vitest run --passWithNoTests"`. This allows Vitest to succeed when no test files are found, so the root `pnpm test` only fails if backend tests fail.
->
-> This change is required before `pnpm test` can serve as a reliable single root command.
+The root `pnpm test` command executes `pnpm -r --if-present test` across packages that define a test script.
 
+The backend test script is `vitest run`. The frontend test script is `vitest run --passWithNoTests`. This allows the frontend package to pass when it has no test files, while backend test failures still cause the root command to fail.
 ### Database Isolation
 
-> **Verified:** `packages/backend/src/db/database.ts` reads `process.env.DATABASE_PATH ?? "data/decisiontrace.sqlite"` at module load time (confirmed at line 5-7 of that file). Setting `DATABASE_PATH: ':memory:'` in the Vitest `env` configuration directs the database singleton to an in-memory SQLite instance for the duration of the test run.
+The active backend uses PostgreSQL through `packages/backend/src/db/postgres.ts`. Backend tests load their database connection settings from the root `.env.test` file using `DATABASE_URL`.
 
-Because Vitest uses `isolate: true` (fresh module registry per test file), each test file imports `database.ts` afresh and receives its own independent in-memory database. The production file `data/decisiontrace.sqlite` is never read, written, reset, or deleted during tests.
+**Test database safety:** `.env.test` must point to a dedicated PostgreSQL test database. It must never point to the production, recovery, or existing application database.
 
-**Limitation within a test file:** All tests within a single file share the same in-memory instance (created once at module load). Tests must use `beforeEach` to set up required rows, or accept that rows created by earlier tests in the same file remain visible to later tests.
+The tests connect to the configured PostgreSQL test database; they do not use independent in-memory SQLite databases. Isolation from application data depends on keeping `.env.test` pointed at a dedicated test database.
 
-**Unit tests of `evaluateDecision`** import only `decision.service.ts`, which has no database dependency. No database isolation is needed for these tests.
-
+**Unit tests of `evaluateDecision`** import only `decision.service.ts`, which has no database dependency. No database connection is needed for these tests.
 ### Test File Layout
 
 ```
@@ -871,7 +857,7 @@ An unknown `rule_type` -> escalation reason pushed, no `rule_results` entry.
 
 ### Property 11: Duplicate review action produces HTTP 409
 
-A second review action for the same decision raises `SQLITE_CONSTRAINT_UNIQUE` -> HTTP 409.
+A second review action for the same decision raises PostgreSQL error code `23505` with constraint `review_actions_decision_id_key` -> HTTP 409.
 
 **Implementation decision — no direct requirement:** Requirements 7.4 and 7.5 specify that a review action must be recorded, but no acceptance criterion defines the behaviour when a second review is attempted for the same decision. The HTTP 409 response is an implementation decision derived from the UNIQUE constraint on `review_actions.decision_id`.
 
@@ -897,23 +883,24 @@ A second review action for the same decision raises `SQLITE_CONSTRAINT_UNIQUE` -
 
 ## Windows Setup and Compatibility Notes
 
-1. Install Node.js 20+ from https://nodejs.org
-2. `npm install -g pnpm`
-3. `pnpm install` (monorepo root)
-4. Create `.env` at the monorepo root:
-   ```
+1. Install Node.js 20+ from https://nodejs.org.
+2. Install pnpm using the official pnpm installation instructions.
+3. Run `pnpm install` from the monorepo root.
+4. Create the root `.env` file with the PostgreSQL connection string and application credentials:
+   ```text
+   DATABASE_URL=postgresql://USER:PASSWORD@HOST:5432/DATABASE?sslmode=require
    JWT_SECRET=<at-least-32-character-secret>
    ADMIN_USERNAME=admin
    ADMIN_PASSWORD=<at-least-12-characters>
    REVIEWER_USERNAME=reviewer
    REVIEWER_PASSWORD=<at-least-12-characters>
    ```
-5. `pnpm --filter @decisiontrace/backend seed`
-6. `pnpm --filter @decisiontrace/backend dev`
-7. `pnpm test` (runs all package test scripts via `pnpm -r --if-present test`)
+5. Ensure the PostgreSQL database schema has been provisioned using the project's approved schema setup procedure.
+6. Start the backend with `pnpm --filter @decisiontrace/backend dev`.
+7. Run `pnpm test` to execute the configured package test scripts.
 
-> **Note:** See the "Root `pnpm test` and the Frontend Package" section under Testing Strategy for a required adjustment to the frontend test script before `pnpm test` works reliably.
+**Test database safety:** Backend tests load their database connection settings from the root `.env.test` file through `DATABASE_URL`. That file must point to a dedicated PostgreSQL test database, never the production, recovery, or existing application database.
 
-**`better-sqlite3` native bindings:** Requires C++ build tools. Install Visual Studio Build Tools (C++ workload) from https://visualstudio.microsoft.com/visual-cpp-build-tools/. If build fails: https://github.com/WiseLibs/better-sqlite3/blob/master/docs/troubleshooting.md.
+The backend tests do not use independent in-memory SQLite databases. They connect to the PostgreSQL database configured in `.env.test`.
 
-**Test isolation:** Tests use `DATABASE_PATH=':memory:'` via `vitest.config.ts`. The production database `packages/backend/data/decisiontrace.sqlite` is never read, written, reset, or deleted by tests.
+**Seed command caution:** The backend seed command can create application accounts and sample policy data. It is not a read-only setup or verification command. Do not run it against a production, recovery, or existing application database.

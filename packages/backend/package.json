@@ -9,7 +9,8 @@
     "start": "node dist/server.js",
     "test": "vitest run --no-file-parallelism",
     "typecheck": "tsc --noEmit",
-    "seed": "tsx src/db/seed.ts"
+    "seed": "tsx src/db/seed.ts",
+    "simulation:worker": "tsx src/simulations/worker-runner.ts"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",

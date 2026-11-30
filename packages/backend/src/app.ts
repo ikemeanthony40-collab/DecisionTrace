@@ -12,6 +12,7 @@ import {
 import { policyRouter } from "./policies/policy.routes.js";
 import { decisionRouter } from "./decisions/decision.routes.js";
 import { verificationRouter } from "./verification/verification.routes.js";
+import { simulationRouter } from "./simulations/simulation.routes.js";
 import "./verification/verification.bootstrap.js";
 export const app = express();
 
@@ -69,11 +70,12 @@ app.use(express.json({ limit: "100kb" }));
 app.use("/api/policies", policyRouter);
 app.use("/api/decisions", decisionRouter);
 app.use("/api/verification", verificationRouter);
+app.use("/api/simulations", simulationRouter);
 
 app.get("/api/health", (_req, res) => {
   res.json({
     status: "ok",
-    application: "DecisionTrace API",
+    application: "ExecutionVerifier API",
   });
 });
 

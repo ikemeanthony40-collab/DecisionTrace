@@ -13,7 +13,7 @@ export interface EvaluationRule {
   operator: string;
   threshold_json: string | null;
   evidence_passage: string;
-  status: "extracted" | "validated" | "retired";
+  status: "extracted" | "validated" | "rejected" | "retired";
 }
 
 export interface RuleEvaluation {
@@ -90,6 +90,18 @@ export function evaluateDecision(
       escalationReasons.push(
         `Rule "${rule.name}" has not been validated.`
       );
+    }
+
+    if (rule.status === "rejected") {
+      ruleResults.push({
+        ruleId: rule.id,
+        ruleName: rule.name,
+        status: "MISSING_INFO",
+        observedValue: applicantData[rule.target_field] ?? null,
+        explanation: `Rule "${rule.name}" was rejected during policy review and cannot be used for an automated decision.`,
+      });
+      escalationReasons.push(`Rejected policy rule requires administrator resolution: ${rule.name}.`);
+      continue;
     }
 
     const value = applicantData[rule.target_field];

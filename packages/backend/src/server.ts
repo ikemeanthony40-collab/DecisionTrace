@@ -8,7 +8,7 @@ async function startServer() {
     await testPostgresConnection();
 
     app.listen(port, () => {
-      console.log(`DecisionTrace API listening on port ${port}`);
+      console.log(`ExecutionVerifier API listening on port ${port}`);
     });
   } catch (error) {
     console.error("Failed to connect to PostgreSQL:", error);

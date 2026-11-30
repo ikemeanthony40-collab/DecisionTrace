@@ -1,5 +1,6 @@
-﻿import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import "./style.css";
+import PolicyImpactLab from "./PolicyImpactLab";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3001/api";
 
@@ -71,6 +72,56 @@ applicantData: Record<string, unknown>;
   reviewCreatedAt: string | null;
   reviewerUsername: string | null;
 }
+interface DecisionInspection {
+  decision: {
+    id: string;
+    case_id: string;
+    policy_version_id: string;
+    recommendation: Recommendation;
+    escalationReasons: string[];
+    applicantData: Record<string, unknown>;
+    created_at: string;
+    submitted_at: string;
+  };
+  ruleSnapshots: Array<{
+    id: string;
+    source_rule_id: string;
+    logical_rule_id: string;
+    rule_version: number;
+    rule_name: string;
+    rule_type: string;
+    target_field: string;
+    operator: string;
+    threshold: unknown;
+    evidence_passage: string;
+    rule_status: string;
+  }>;
+  ruleResults: Array<{
+    id: string;
+    snapshot_id: string;
+    result: string;
+    observed_value_json: string | null;
+    explanation: string;
+  }>;
+  review: null | {
+    id: string;
+    action: "APPROVE" | "OVERRIDE";
+    reason: string;
+    reviewer_id: string;
+    created_at: string;
+    reviewer_username: string;
+    label: string;
+  };
+}
+
+function parseInspectionValue(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
 interface VerificationHistoryRecord {
   id: string;
   decision_id: string;
@@ -95,7 +146,7 @@ interface ApiError {
     message: string;
   }>;
 }
-type Page = "overview" | "policies" | "application" | "reviews" | "history";
+type Page = "overview" | "policies" | "application" | "reviews" | "history" | "impact-lab";
 
 async function apiRequest<T>(
   path: string,
@@ -158,7 +209,10 @@ export default function App() {
 const [historySearch, setHistorySearch] = useState("");
 const [historyRecommendation, setHistoryRecommendation] = useState<"ALL" | Recommendation>("ALL");
 const [historyReviewStatus, setHistoryReviewStatus] = useState<"ALL" | "REVIEWED" | "PENDING">("ALL");
-  const [loadingData, setLoadingData] = useState(false);
+  const [inspectionId, setInspectionId] = useState("");
+  const [inspectionDetails, setInspectionDetails] = useState<Record<string, DecisionInspection>>({});
+  const [inspectionLoadingId, setInspectionLoadingId] = useState("");
+  const [inspectionError, setInspectionError] = useState("");  const [loadingData, setLoadingData] = useState(false);
   const [dataError, setDataError] = useState("");
   const [notice, setNotice] = useState("");
   const [applicantAge, setApplicantAge] = useState("30");
@@ -420,6 +474,47 @@ setPolicyDetails({
     }
   
   }
+  async function loadDecisionInspection(decisionId: string) {
+    setInspectionError("");
+    setInspectionLoadingId(decisionId);
+
+    try {
+      const detail = await apiRequest<DecisionInspection>(
+        `/decisions/${decisionId}`,
+        token
+      );
+
+      setInspectionDetails((current) => ({
+        ...current,
+        [decisionId]: detail,
+      }));
+    } catch (error) {
+      setInspectionError(
+        error instanceof Error
+          ? error.message
+          : "Unable to load decision details."
+      );
+    } finally {
+      setInspectionLoadingId("");
+    }
+  }
+
+  async function toggleDecisionInspection(decisionId: string) {
+    if (inspectionId === decisionId) {
+      setInspectionId("");
+      setInspectionError("");
+      return;
+    }
+
+    if (inspectionLoadingId) return;
+
+    setInspectionId(decisionId);
+    setInspectionError("");
+
+    if (!inspectionDetails[decisionId]) {
+      await loadDecisionInspection(decisionId);
+    }
+  }
   async function loadVerificationHistory(decisionId: string) {
     try {
       const result = await apiRequest<{
@@ -601,12 +696,20 @@ setPolicyDetails({
 )}
 
 {user.role === "administrator" && (
-  <button
-    className={page === "history" ? "nav-item active" : "nav-item"}
-    onClick={() => setPage("history")}
-  >
-    <span>▤</span> Decision history
-  </button>
+  <>
+    <button
+      className={page === "history" ? "nav-item active" : "nav-item"}
+      onClick={() => setPage("history")}
+    >
+      <span>▤</span> Decision history
+    </button>
+    <button
+      className={page === "impact-lab" ? "nav-item active" : "nav-item"}
+      onClick={() => setPage("impact-lab")}
+    >
+      <span>◎</span> Policy Impact Lab
+    </button>
+  </>
 )}
         </nav>
         <div className="sidebar-bottom">
@@ -628,7 +731,7 @@ setPolicyDetails({
                     ? "New application"
                     : page === "reviews"
                       ? "Review queue"
-                      : "Decision history"}
+                      : page === "impact-lab" ? "Policy Change Impact Lab" : "Decision history"}
             </h1>
           </div>
           <div className="header-user">
@@ -1276,13 +1379,155 @@ setPolicyDetails({
                   </p>
                 )}
               </div>
-            </article>
+              <div className="decision-inspection">
+                <button
+                  type="button"
+                  className="decision-inspection-toggle"
+                  onClick={() => void toggleDecisionInspection(item.id)}
+                  disabled={Boolean(inspectionLoadingId) && inspectionLoadingId !== item.id}
+                >
+                  {inspectionId === item.id ? "Close decision details" : "Inspect decision"}
+                </button>
+
+                {inspectionId === item.id && (
+                  <div className="decision-inspection-panel">
+                    {inspectionLoadingId === item.id ? (
+                      <p>Loading saved decision evidence...</p>
+                    ) : inspectionError ? (
+                      <div className="decision-inspection-error">
+                        <p>{inspectionError}</p>
+                        <button
+                          type="button"
+                          className="secondary-button"
+                          onClick={() => void loadDecisionInspection(item.id)}
+                        >
+                          Retry
+                        </button>
+                      </div>
+                    ) : inspectionDetails[item.id] ? (
+                      (() => {
+                        const detail = inspectionDetails[item.id];
+
+                        return (
+                          <>
+                            <section className="decision-inspection-section">
+                              <h3>Original machine evaluation</h3>
+                              <p>
+                                Recommendation: <strong>{detail.decision.recommendation}</strong>
+                              </p>
+                              <p>Policy version: {detail.decision.policy_version_id}</p>
+                              <p>Submitted: {formatDate(detail.decision.submitted_at)}</p>
+                              <p>Evaluated: {formatDate(detail.decision.created_at)}</p>
+
+                              <h4>Escalation reasons</h4>
+                              {detail.decision.escalationReasons?.length ? (
+                                <ul>
+                                  {detail.decision.escalationReasons.map((reason, index) => (
+                                    <li key={`${index}-${reason}`}>{reason}</li>
+                                  ))}
+                                </ul>
+                              ) : (
+                                <p>No escalation reasons recorded.</p>
+                              )}
+                            </section>
+
+                            <section className="decision-inspection-section">
+                              <h3>Saved applicant data</h3>
+                              <dl className="decision-inspection-data">
+                                {Object.entries(detail.decision.applicantData || {}).map(
+                                  ([key, value]) => (
+                                    <div key={key}>
+                                      <dt>{key.replace(/_/g, " ")}</dt>
+                                      <dd>{displayValue(value)}</dd>
+                                    </div>
+                                  )
+                                )}
+                              </dl>
+                            </section>
+
+                            <section className="decision-inspection-section">
+                              <h3>Rule-by-rule evaluation evidence</h3>
+                              {detail.ruleSnapshots.length === 0 ? (
+                                <p>No saved rule snapshots were returned.</p>
+                              ) : (
+                                <div className="decision-inspection-rules">
+                                  {detail.ruleSnapshots.map((snapshot) => {
+                                    const result = detail.ruleResults.find(
+                                      (entry) => entry.snapshot_id === snapshot.id
+                                    );
+
+                                    return (
+                                      <article
+                                        className="decision-inspection-rule"
+                                        key={snapshot.id}
+                                      >
+                                        <div className="decision-inspection-rule-heading">
+                                          <strong>{snapshot.rule_name}</strong>
+                                          <span className={`badge status-${String(
+                                            result?.result || snapshot.rule_status
+                                          ).toLowerCase()}`}>
+                                            {result?.result || snapshot.rule_status}
+                                          </span>
+                                        </div>
+                                        <p>Rule version: {snapshot.rule_version}</p>
+                                        <p>Rule type: {snapshot.rule_type}</p>
+                                        <p>Target field: {snapshot.target_field}</p>
+                                        <p>Operator: {snapshot.operator}</p>
+                                        <p>Threshold: {displayValue(snapshot.threshold)}</p>
+                                        <p>
+                                          Evidence passage: {snapshot.evidence_passage || "Not recorded"}
+                                        </p>
+                                        <p>
+                                          Observed value:{" "}
+                                          {result
+                                            ? displayValue(parseInspectionValue(result.observed_value_json))
+                                            : "No matching rule result"}
+                                        </p>
+                                        <p>
+                                          Evaluation explanation:{" "}
+                                          {result?.explanation || "No explanation recorded"}
+                                        </p>
+                                      </article>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </section>
+
+                            <section className="decision-inspection-section">
+                              <h3>Human review record</h3>
+                              {detail.review ? (
+                                <>
+                                  <p>Review action: <strong>{detail.review.label}</strong></p>
+                                  <p>Reviewer: {detail.review.reviewer_username}</p>
+                                  <p>Review date: {formatDate(detail.review.created_at)}</p>
+                                  <p>Reviewer explanation: {detail.review.reason}</p>
+                                </>
+                              ) : (
+                                <p>No human review action is recorded for this decision.</p>
+                              )}
+                              <p className="decision-inspection-separation">
+                                The human review record is separate from the original
+                                machine recommendation shown above.
+                              </p>
+                            </section>
+                          </>
+                        );
+                      })()
+                    ) : null}
+                  </div>
+                )}
+              </div>            </article>
+
           );
         })}
       </div>
     )}
   </section>
 )}
+        {page === "impact-lab" && user.role === "administrator" && (
+          <PolicyImpactLab token={token} policies={policies} history={history} />
+        )}
  </section>
 </main>
   );

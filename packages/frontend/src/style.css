@@ -822,3 +822,161 @@ pre { max-width: 100%; overflow: auto; padding: 12px; border-radius: 8px; backgr
   .impact-run-metadata { grid-template-columns: 1fr; }
   .impact-case { align-items: flex-start; flex-wrap: wrap; }
 }
+
+/* Independent Decision Testing panel */
+.judge-panel { margin-bottom: 19px; }
+
+.judge-section { margin-top: 22px; padding-top: 20px; border-top: 1px solid var(--line); }
+.judge-section:first-of-type { margin-top: 16px; padding-top: 0; border-top: 0; }
+
+/* Applicant JSON editor */
+.judge-applicant-textarea {
+  width: 100%;
+  min-height: 200px;
+  font-family: ui-monospace, "Cascadia Code", "Fira Mono", Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.65;
+  resize: vertical;
+}
+
+/* Rule builder heading row */
+.judge-rules-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.judge-rules-heading strong { font-size: 13px; }
+
+/* Rule list */
+.judge-rule-list { display: grid; gap: 12px; }
+
+/* Individual rule card */
+.judge-rule-card {
+  padding: 14px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #fbfcfe;
+}
+
+.judge-rule-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 13px;
+}
+
+.judge-remove-button {
+  min-height: 30px;
+  padding: 5px 11px;
+  border: 1px solid #f1c6ca;
+  border-radius: 7px;
+  background: #fff;
+  color: var(--red);
+  font-size: 11px;
+  font-weight: 700;
+  transition: background .15s, border-color .15s;
+}
+.judge-remove-button:hover:not(:disabled) { background: var(--red-bg); border-color: #e8a4ab; }
+.judge-remove-button:focus-visible { outline: 3px solid rgba(185, 56, 69, .25); outline-offset: 2px; }
+
+/* Rule field grid — 2-up on wide, 1-up on narrow */
+.judge-rule-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+}
+.judge-rule-fields > div { display: flex; flex-direction: column; gap: 5px; }
+.judge-rule-fields label { font-size: 12px; font-weight: 700; color: #34445c; }
+.judge-threshold-field { grid-column: 1 / -1; }
+
+/* Submit row */
+.judge-submit-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  margin-top: 20px;
+}
+
+/* Validation hint — shown next to the disabled submit button */
+.judge-validation-hint {
+  margin: 0;
+  color: var(--amber);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+/* Results container */
+.judge-results {
+  margin-top: 22px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+
+/* Recommendation row */
+.judge-recommendation-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.judge-recommendation-row strong { font-size: 14px; }
+
+/* Escalation reasons */
+.judge-escalation-reasons {
+  margin-bottom: 16px;
+  padding: 13px 15px;
+  border: 1px solid #f1dfb5;
+  border-radius: 9px;
+  background: var(--amber-bg);
+  color: var(--amber);
+}
+.judge-escalation-reasons strong { display: block; margin-bottom: 8px; font-size: 12px; }
+.judge-escalation-reasons ul { margin: 0; padding-left: 18px; font-size: 12px; line-height: 1.7; }
+
+/* Rule result list */
+.judge-rule-results { display: grid; gap: 10px; }
+
+.judge-rule-result {
+  padding: 13px 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #fff;
+}
+
+.judge-rule-result-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.judge-rule-result-header strong { flex: 1; font-size: 12px; overflow-wrap: anywhere; }
+
+.judge-rule-result-observed {
+  margin: 0 0 5px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.judge-rule-result-explanation {
+  margin: 0;
+  color: #34445c;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+/* Left-border accent per result status */
+.judge-rule-result:has(.badge-green) { border-left: 3px solid #22a06b; }
+.judge-rule-result:has(.badge-red)   { border-left: 3px solid var(--red); }
+.judge-rule-result:has(.badge-amber) { border-left: 3px solid #e09921; }
+
+/* Responsive */
+@media (max-width: 760px) {
+  .judge-rule-fields { grid-template-columns: 1fr; }
+  .judge-threshold-field { grid-column: auto; }
+  .judge-submit-row { flex-direction: column; align-items: stretch; }
+  .judge-submit-row .primary-button { width: 100%; min-width: 0; }
+  .judge-validation-hint { text-align: center; }
+}

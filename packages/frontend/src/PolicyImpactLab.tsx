@@ -94,6 +94,31 @@ interface AuditEvent {
   created_at: string;
 }
 
+type IndependentRuleType = "required-field" | "numeric-threshold" | "date-condition";
+
+interface IndependentRule {
+  id: string;
+  name: string;
+  rule_type: IndependentRuleType;
+  target_field: string;
+  operator: string;
+  thresholdRaw: string;
+}
+
+interface IndependentRuleResult {
+  ruleId: string;
+  ruleName: string;
+  status: "PASS" | "FAIL" | "MISSING_INFO";
+  observedValue: unknown;
+  explanation: string;
+}
+
+interface IndependentTestResponse {
+  recommendation: "APPROVED" | "DENIED" | "ESCALATED";
+  escalationReasons: string[];
+  ruleResults: IndependentRuleResult[];
+}
+
 async function request<T>(
   path: string,
   token: string,
@@ -153,6 +178,37 @@ export default function PolicyImpactLab({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [detailTab, setDetailTab] = useState<"members" | "audit">("members");
+
+  // ---------------------------------------------------------------------------
+  // Independent Decision Testing state
+  // ---------------------------------------------------------------------------
+  const JUDGE_EXAMPLE = JSON.stringify(
+    {
+      organisation_name: "Acme Ventures Ltd",
+      annual_turnover: 750000,
+      years_trading: 4,
+      incorporation_date: "2020-03-15",
+      applicant_category: "SME",
+      has_outstanding_ccjs: false,
+    },
+    null,
+    2
+  );
+
+  const [judgeApplicantJson, setJudgeApplicantJson] = useState(JUDGE_EXAMPLE);
+  const [judgeRules, setJudgeRules] = useState<IndependentRule[]>([
+    {
+      id: crypto.randomUUID(),
+      name: "Minimum annual turnover",
+      rule_type: "numeric-threshold",
+      target_field: "annual_turnover",
+      operator: ">=",
+      thresholdRaw: "500000",
+    },
+  ]);
+  const [judgeResult, setJudgeResult] = useState<IndependentTestResponse | null>(null);
+  const [judgeTesting, setJudgeTesting] = useState(false);
+  const [judgeError, setJudgeError] = useState("");
 
   // Keep one entry per case. History is ordered newest decision first.
   const cases = useMemo(() => {
@@ -389,6 +445,173 @@ export default function PolicyImpactLab({
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Independent Decision Testing handlers
+  // ---------------------------------------------------------------------------
+
+  function addJudgeRule() {
+    setJudgeResult(null);
+    setJudgeError("");
+    setJudgeRules((current) => [
+      ...current,
+      {
+        id: crypto.randomUUID(),
+        name: "",
+        rule_type: "numeric-threshold" as IndependentRuleType,
+        target_field: "",
+        operator: ">=",
+        thresholdRaw: "",
+      },
+    ]);
+  }
+
+  function removeJudgeRule(id: string) {
+    setJudgeResult(null);
+    setJudgeError("");
+    setJudgeRules((current) => current.filter((rule) => rule.id !== id));
+  }
+
+  function updateJudgeRule(id: string, patch: Partial<IndependentRule>) {
+    setJudgeResult(null);
+    setJudgeError("");
+    setJudgeRules((current) =>
+      current.map((rule) => {
+        if (rule.id !== id) return rule;
+        const updated: IndependentRule = { ...rule, ...patch };
+        if (patch.rule_type !== undefined && patch.rule_type !== rule.rule_type) {
+          updated.operator = patch.rule_type === "required-field" ? "required" : ">=";
+          updated.thresholdRaw = "";
+        }
+        return updated;
+      })
+    );
+  }
+
+  function buildThresholdJson(rule: IndependentRule): string | null {
+    const raw = rule.thresholdRaw.trim();
+    if (rule.rule_type === "required-field") {
+      if (rule.operator === "required" || rule.operator === "exists") return null;
+      // = and != thresholds are JSON-encoded strings.
+      return JSON.stringify(raw);
+    }
+    if (rule.rule_type === "numeric-threshold") {
+      return JSON.stringify(Number(raw));
+    }
+    // date-condition: threshold is a JSON-encoded YYYY-MM-DD string.
+    return JSON.stringify(raw);
+  }
+
+  function validateJudgeInputs(): string | null {
+    let parsedApplicantData: unknown;
+    try {
+      parsedApplicantData = JSON.parse(judgeApplicantJson);
+    } catch {
+      return "Applicant data is not valid JSON.";
+    }
+    if (
+      parsedApplicantData === null ||
+      typeof parsedApplicantData !== "object" ||
+      Array.isArray(parsedApplicantData)
+    ) {
+      return "Applicant data must be a JSON object, not an array or primitive.";
+    }
+
+    if (judgeRules.length === 0) {
+      return "Add at least one rule before running a test.";
+    }
+
+    const requiredFieldOperators = ["required", "exists", "=", "!="];
+    const comparisonOperators = [">=", "<=", ">", "<"];
+    const isoDatePattern = /^\d{4}-\d{2}-\d{2}$/;
+
+    for (const rule of judgeRules) {
+      if (!rule.name.trim()) {
+        return "Every rule must have a name.";
+      }
+      if (!rule.target_field.trim()) {
+        return `Rule "${rule.name}" is missing a target field.`;
+      }
+
+      if (rule.rule_type === "required-field") {
+        if (!requiredFieldOperators.includes(rule.operator)) {
+          return `Rule "${rule.name}" has an unsupported operator. Use: ${requiredFieldOperators.join(", ")}.`;
+        }
+        if ((rule.operator === "=" || rule.operator === "!=") && !rule.thresholdRaw.trim()) {
+          return `Rule "${rule.name}" requires a comparison value.`;
+        }
+        continue;
+      }
+
+      if (!comparisonOperators.includes(rule.operator)) {
+        return `Rule "${rule.name}" has an unsupported operator. Use: ${comparisonOperators.join(", ")}.`;
+      }
+
+      const raw = rule.thresholdRaw.trim();
+      if (!raw) {
+        return `Rule "${rule.name}" requires a threshold value.`;
+      }
+
+      if (rule.rule_type === "numeric-threshold") {
+        if (!Number.isFinite(Number(raw))) {
+          return `Rule "${rule.name}" must have a valid finite numeric threshold.`;
+        }
+      }
+
+      if (rule.rule_type === "date-condition") {
+        if (!isoDatePattern.test(raw)) {
+          return `Rule "${rule.name}" must use the YYYY-MM-DD date format.`;
+        }
+        const parsedDate = new Date(`${raw}T00:00:00.000Z`);
+        if (Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== raw) {
+          return `Rule "${rule.name}" contains an invalid calendar date.`;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  async function runIndependentTest() {
+    setJudgeError("");
+    setJudgeResult(null);
+
+    const validationError = validateJudgeInputs();
+    if (validationError) {
+      setJudgeError(validationError);
+      return;
+    }
+
+    const applicantData = JSON.parse(judgeApplicantJson) as Record<string, unknown>;
+
+    const rules = judgeRules.map((rule) => ({
+      id: rule.id,
+      name: rule.name.trim(),
+      rule_type: rule.rule_type,
+      target_field: rule.target_field.trim(),
+      operator: rule.operator,
+      threshold_json: buildThresholdJson(rule),
+    }));
+
+    setJudgeTesting(true);
+    try {
+      const result = await request<IndependentTestResponse>(
+        "/simulations/test-rule",
+        token,
+        {
+          method: "POST",
+          body: JSON.stringify({ applicantData, rules }),
+        }
+      );
+      setJudgeResult(result);
+    } catch (reason) {
+      setJudgeError(
+        reason instanceof Error ? reason.message : "Independent evaluation request failed."
+      );
+    } finally {
+      setJudgeTesting(false);
+    }
+  }
+
   return (
     <section className="impact-lab">
       <div className="impact-lab-intro">
@@ -548,10 +771,281 @@ export default function PolicyImpactLab({
         </section>
       </div>
 
+      {/* ------------------------------------------------------------------ */}
+      {/* 3. Independent Decision Testing                                     */}
+      {/* ------------------------------------------------------------------ */}
+      <section className="content-card judge-panel">
+        <div className="section-heading">
+          <div>
+            <h2>3. Independent Decision Testing</h2>
+            <p>
+              Test arbitrary judge-defined applicant data and rules using the
+              deterministic evaluator. This does not modify historical cohorts,
+              candidate policy snapshots, production decisions, or persisted
+              simulation records.
+            </p>
+          </div>
+        </div>
+
+        {/* Applicant data editor */}
+        <div className="judge-section">
+          <label htmlFor="judge-applicant-json">
+            Applicant data (JSON object)
+          </label>
+          <textarea
+            id="judge-applicant-json"
+            className="judge-applicant-textarea"
+            rows={10}
+            value={judgeApplicantJson}
+            disabled={judgeTesting}
+            onChange={(e) => {
+              setJudgeApplicantJson(e.target.value);
+              setJudgeResult(null);
+              setJudgeError("");
+            }}
+            spellCheck={false}
+            aria-describedby="judge-applicant-help"
+          />
+          <p id="judge-applicant-help" className="field-help">
+            Enter any fields — including fields absent from historical
+            applications. Must be a JSON object, not an array.
+          </p>
+        </div>
+
+        {/* Independent rule builder */}
+        <div className="judge-section">
+          <div className="judge-rules-heading">
+            <strong>Rules</strong>
+            <button
+              type="button"
+              className="secondary-button"
+              onClick={addJudgeRule}
+              disabled={judgeTesting}
+            >
+              + Add rule
+            </button>
+          </div>
+
+          {judgeRules.length === 0 && (
+            <p className="empty-state">No rules defined. Add at least one rule.</p>
+          )}
+
+          <div className="judge-rule-list">
+            {judgeRules.map((rule) => {
+              const needsThreshold =
+                rule.rule_type !== "required-field" ||
+                rule.operator === "=" ||
+                rule.operator === "!=";
+
+              return (
+                <article className="judge-rule-card" key={rule.id}>
+                  <div className="judge-rule-card-header">
+                    <span className="badge">{rule.rule_type}</span>
+                    <button
+                      type="button"
+                      className="judge-remove-button"
+                      onClick={() => removeJudgeRule(rule.id)}
+                      disabled={judgeTesting}
+                      aria-label={`Remove rule ${rule.name || "(unnamed)"}`}
+                    >
+                      Remove
+                    </button>
+                  </div>
+
+                  <div className="judge-rule-fields">
+                    <div>
+                      <label htmlFor={`judge-name-${rule.id}`}>Rule name</label>
+                      <input
+                        id={`judge-name-${rule.id}`}
+                        value={rule.name}
+                        placeholder="e.g. Minimum annual turnover"
+                        disabled={judgeTesting}
+                        onChange={(e) =>
+                          updateJudgeRule(rule.id, { name: e.target.value })
+                        }
+                      />
+                    </div>
+
+                    <div>
+                      <label htmlFor={`judge-field-${rule.id}`}>Target field</label>
+                      <input
+                        id={`judge-field-${rule.id}`}
+                        value={rule.target_field}
+                        placeholder="e.g. annual_turnover"
+                        disabled={judgeTesting}
+                        onChange={(e) =>
+                          updateJudgeRule(rule.id, { target_field: e.target.value })
+                        }
+                      />
+                    </div>
+
+                    <div>
+                      <label htmlFor={`judge-type-${rule.id}`}>Rule type</label>
+                      <select
+                        id={`judge-type-${rule.id}`}
+                        value={rule.rule_type}
+                        disabled={judgeTesting}
+                        onChange={(e) =>
+                          updateJudgeRule(rule.id, {
+                            rule_type: e.target.value as IndependentRuleType,
+                          })
+                        }
+                      >
+                        <option value="required-field">required-field</option>
+                        <option value="numeric-threshold">numeric-threshold</option>
+                        <option value="date-condition">date-condition</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label htmlFor={`judge-operator-${rule.id}`}>Operator</label>
+                      <select
+                        id={`judge-operator-${rule.id}`}
+                        value={rule.operator}
+                        disabled={judgeTesting}
+                        onChange={(e) =>
+                          updateJudgeRule(rule.id, { operator: e.target.value })
+                        }
+                      >
+                        {rule.rule_type === "required-field" ? (
+                          <>
+                            <option value="required">required</option>
+                            <option value="exists">exists</option>
+                            <option value="=">=</option>
+                            <option value="!=">!=</option>
+                          </>
+                        ) : (
+                          <>
+                            <option value=">=">&gt;=</option>
+                            <option value="<=">&lt;=</option>
+                            <option value=">">&gt;</option>
+                            <option value="<">&lt;</option>
+                          </>
+                        )}
+                      </select>
+                    </div>
+
+                    {needsThreshold && (
+                      <div className="judge-threshold-field">
+                        <label htmlFor={`judge-threshold-${rule.id}`}>
+                          {rule.rule_type === "date-condition"
+                            ? "Threshold date (YYYY-MM-DD)"
+                            : rule.rule_type === "numeric-threshold"
+                            ? "Threshold (number)"
+                            : "Comparison value"}
+                        </label>
+                        <input
+                          id={`judge-threshold-${rule.id}`}
+                          value={rule.thresholdRaw}
+                          disabled={judgeTesting}
+                          placeholder={
+                            rule.rule_type === "date-condition"
+                              ? "e.g. 2023-01-01"
+                              : rule.rule_type === "numeric-threshold"
+                              ? "e.g. 500000"
+                              : "e.g. SME"
+                          }
+                          onChange={(e) =>
+                            updateJudgeRule(rule.id, { thresholdRaw: e.target.value })
+                          }
+                        />
+                      </div>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Submit row — includes inline validation hint */}
+        <div className="judge-submit-row">
+          <button
+            type="button"
+            className="primary-button compact"
+            onClick={() => void runIndependentTest()}
+            disabled={judgeTesting || validateJudgeInputs() !== null}
+          >
+            {judgeTesting ? "Evaluating…" : "Run independent test"}
+          </button>
+          {(() => {
+            const hint = validateJudgeInputs();
+            return hint && hint !== judgeError ? (
+              <p className="judge-validation-hint" role="alert">{hint}</p>
+            ) : null;
+          })()}
+        </div>
+
+        {/* API / runtime error */}
+        {judgeError && (
+          <div className="error-message" role="alert">
+            {judgeError}
+          </div>
+        )}
+
+        {/* Results */}
+        {judgeResult && (
+          <div className="judge-results">
+            <div className="judge-recommendation-row">
+              <strong>Recommendation</strong>
+              <span
+                className={`badge ${
+                  judgeResult.recommendation === "APPROVED"
+                    ? "badge-green"
+                    : judgeResult.recommendation === "DENIED"
+                    ? "badge-red"
+                    : "badge-amber"
+                }`}
+              >
+                {judgeResult.recommendation}
+              </span>
+            </div>
+
+            {judgeResult.escalationReasons.length > 0 && (
+              <div className="judge-escalation-reasons">
+                <strong>Escalation reasons</strong>
+                <ul>
+                  {judgeResult.escalationReasons.map((reason, i) => (
+                    <li key={i}>{reason}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <div className="judge-rule-results">
+              {judgeResult.ruleResults.map((result) => (
+                <article className="judge-rule-result" key={result.ruleId}>
+                  <div className="judge-rule-result-header">
+                    <strong>{result.ruleName}</strong>
+                    <span
+                      className={`badge ${
+                        result.status === "PASS"
+                          ? "badge-green"
+                          : result.status === "FAIL"
+                          ? "badge-red"
+                          : "badge-amber"
+                      }`}
+                    >
+                      {result.status}
+                    </span>
+                  </div>
+                  <p className="judge-rule-result-observed">
+                    Observed: {valueLabel(result.observedValue)}
+                  </p>
+                  <p className="judge-rule-result-explanation">
+                    {result.explanation}
+                  </p>
+                </article>
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
+
       <section className="content-card impact-runs">
         <div className="section-heading">
           <div>
-            <h2>3. Simulation runs</h2>
+            <h2>4. Simulation runs</h2>
             <p>Review queued, running and terminal simulation records.</p>
           </div>
           <span className="impact-count">{runs.length} runs</span>

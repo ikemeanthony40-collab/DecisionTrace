@@ -330,3 +330,479 @@ describe("simulation administrator routes", () => {
     expect(response.body.error).toBe("repository failure");
   });
 });
+
+// =============================================================================
+// POST /test-rule — independent judge evaluation
+//
+// Reuses the existing app, supertest helpers, JWT helpers, and mock setup
+// declared above. Adds no new imports or duplicate infrastructure.
+//
+// Operators verified against evaluateDecision implementation:
+//   required-field        → "required" | "exists" | "=" | "!="
+//   numeric-threshold     → ">=" | "<=" | ">" | "<"
+//   date-condition        → ">=" | "<=" | ">" | "<"
+// =============================================================================
+
+describe("POST /test-rule — independent judge evaluation", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  // ---------------------------------------------------------------------------
+  // Access control
+  // ---------------------------------------------------------------------------
+
+  it("rejects unauthenticated requests", async () => {
+    const response = await request(app)
+      .post("/api/simulations/test-rule")
+      .send({
+        applicantData: { score: 80 },
+        rules: [
+          {
+            id: "r1",
+            name: "Score",
+            rule_type: "numeric-threshold",
+            target_field: "score",
+            operator: ">=",
+            threshold_json: "75",
+          },
+        ],
+      });
+
+    expect(response.status).toBe(401);
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.list).not.toHaveBeenCalled();
+  });
+
+  it("rejects reviewer access", async () => {
+    const response = await request(app)
+      .post("/api/simulations/test-rule")
+      .set(authenticated("reviewer"))
+      .send({
+        applicantData: { score: 80 },
+        rules: [
+          {
+            id: "r1",
+            name: "Score",
+            rule_type: "numeric-threshold",
+            target_field: "score",
+            operator: ">=",
+            threshold_json: "75",
+          },
+        ],
+      });
+
+    expect(response.status).toBe(403);
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  // ---------------------------------------------------------------------------
+  // Numeric-threshold PASS
+  // ---------------------------------------------------------------------------
+
+  it("returns APPROVED with PASS when a numeric-threshold rule passes", async () => {
+    const response = await request(app)
+      .post("/api/simulations/test-rule")
+      .set(authenticated())
+      .send({
+        applicantData: { monthly_income: 60000 },
+        rules: [
+          {
+            id: "income-rule",
+            name: "Minimum monthly income",
+            rule_type: "numeric-threshold",
+            target_field: "monthly_income",
+            operator: ">=",
+            threshold_json: "50000",
+          },
+        ],
+      });
+
+    expect(response.status).toBe(200);
+    expect(response.body.recommendation).toBe("APPROVED");
+    expect(response.body.escalationReasons).toHaveLength(0);
+    expect(response.body.ruleResults).toHaveLength(1);
+    expect(response.body.ruleResults[0].ruleId).toBe("income-rule");
+    expect(response.body.ruleResults[0].ruleName).toBe("Minimum monthly income");
+    expect(response.body.ruleResults[0].status).toBe("PASS");
+    expect(response.body.ruleResults[0].observedValue).toBe(60000);
+    expect(response.body.ruleResults[0].explanation).toMatch(/60000/);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Numeric-threshold FAIL
+  // ---------------------------------------------------------------------------
+
+  it("returns DENIED with FAIL when a numeric-threshold rule fails", async () => {
+    const response = await request(app)
+      .post("/api/simulations/test-rule")
+      .set(authenticated())
+      .send({
+        applicantData: { monthly_income: 30000 },
+        rules: [
+          {
+            id: "income-rule",
+            name: "Minimum monthly income",
+            rule_type: "numeric-threshold",
+            target_field: "monthly_income",
+            operator: ">=",
+            threshold_json: "50000",
+          },
+        ],
+      });
+
+    expect(response.status).toBe(200);
+    expect(response.body.recommendation).toBe("DENIED");
+    expect(response.body.ruleResults[0].status).toBe("FAIL");
+    expect(response.body.ruleResults[0].observedValue).toBe(30000);
+    expect(response.body.ruleResults[0].explanation).toMatch(/30000/);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Missing applicant field → MISSING_INFO + ESCALATED
+  // ---------------------------------------------------------------------------
+
+  it("returns ESCALATED with MISSING_INFO when a required field is absent", async () => {
+    const response = await request(app)
+      .post("/api/simulations/test-rule")
+      .set(authenticated())
+      .send({
+        applicantData: { other_field: "present" },
+        rules: [
+          {
+            id: "proof-rule",
+            name: "Proof of identity",
+            rule_type: "required-field",
+            target_field: "identity_document",
+            operator: "required",
+            threshold_json: null,
+          },
+        ],
+      });
+
+    expect(response.status).toBe(200);
+    expect(response.body.recommendation).toBe("ESCALATED");
+    expect(response.body.ruleResults[0].status).toBe("MISSING_INFO");
+    expect(response.body.ruleResults[0].ruleId).toBe("proof-rule");
+    expect(response.body.escalationReasons.length).toBeGreaterThan(0);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Required-field present → PASS
+  // ---------------------------------------------------------------------------
+
+  it("returns APPROVED when a required-field rule passes with the exists operator", async () => {
+    const response = await request(app)
+      .post("/api/simulations/test-rule")
+      .set(authenticated())
+      .send({
+        applicantData: { identity_document: "passport-123" },
+        rules: [
+          {
+            id: "proof-rule",
+            name: "Proof of identity",
+            rule_type: "required-field",
+            target_field: "identity_document",
+            operator: "exists",
+            threshold_json: null,
+          },
+        ],
+      });
+
+    expect(response.status).toBe(200);
+    expect(response.body.recommendation).toBe("APPROVED");
+    expect(response.body.ruleResults[0].status).toBe("PASS");
+  });
+
+  // ---------------------------------------------------------------------------
+  // Multiple rules evaluated together
+  // ---------------------------------------------------------------------------
+
+  it("evaluates multiple judge-defined rules in a single request", async () => {
+    const response = await request(app)
+      .post("/api/simulations/test-rule")
+      .set(authenticated())
+      .send({
+        applicantData: {
+          credit_score: 720,
+          employment_start: "2020-01-15",
+        },
+        rules: [
+          {
+            id: "credit-rule",
+            name: "Minimum credit score",
+            rule_type: "numeric-threshold",
+            target_field: "credit_score",
+            operator: ">=",
+            threshold_json: "700",
+          },
+          {
+            id: "tenure-rule",
+            name: "Employment before 2022",
+            rule_type: "date-condition",
+            target_field: "employment_start",
+            operator: "<",
+            threshold_json: JSON.stringify("2022-01-01"),
+          },
+        ],
+      });
+
+    expect(response.status).toBe(200);
+    expect(response.body.ruleResults).toHaveLength(2);
+    expect(response.body.ruleResults[0].ruleId).toBe("credit-rule");
+    expect(response.body.ruleResults[0].status).toBe("PASS");
+    expect(response.body.ruleResults[1].ruleId).toBe("tenure-rule");
+    expect(response.body.ruleResults[1].status).toBe("PASS");
+    expect(response.body.recommendation).toBe("APPROVED");
+  });
+
+  // ---------------------------------------------------------------------------
+  // Novel field not present in the historical demonstration cohort
+  // ---------------------------------------------------------------------------
+
+  it("evaluates a field that does not exist in the demonstration cohort", async () => {
+    // "carbon_offset_credits" is entirely invented by the judge —
+    // no connection to the existing eight demonstration applications.
+    const response = await request(app)
+      .post("/api/simulations/test-rule")
+      .set(authenticated())
+      .send({
+        applicantData: { carbon_offset_credits: 150 },
+        rules: [
+          {
+            id: "carbon-rule",
+            name: "Minimum carbon offset credits",
+            rule_type: "numeric-threshold",
+            target_field: "carbon_offset_credits",
+            operator: ">",
+            threshold_json: "100",
+          },
+        ],
+      });
+
+    expect(response.status).toBe(200);
+    expect(response.body.recommendation).toBe("APPROVED");
+    expect(response.body.ruleResults[0].status).toBe("PASS");
+    expect(response.body.ruleResults[0].observedValue).toBe(150);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Date-condition evaluation
+  // ---------------------------------------------------------------------------
+
+  it("evaluates a date-condition rule correctly", async () => {
+    const response = await request(app)
+      .post("/api/simulations/test-rule")
+      .set(authenticated())
+      .send({
+        applicantData: { founded_date: "2018-06-01" },
+        rules: [
+          {
+            id: "age-rule",
+            name: "Company founded before 2020",
+            rule_type: "date-condition",
+            target_field: "founded_date",
+            operator: "<",
+            threshold_json: JSON.stringify("2020-01-01"),
+          },
+        ],
+      });
+
+    expect(response.status).toBe(200);
+    expect(response.body.recommendation).toBe("APPROVED");
+    expect(response.body.ruleResults[0].status).toBe("PASS");
+    expect(response.body.ruleResults[0].observedValue).toBe("2018-06-01");
+  });
+
+  // ---------------------------------------------------------------------------
+  // Unsupported operators → 400 before reaching the evaluator
+  // ---------------------------------------------------------------------------
+
+  it("rejects prose-form operator for numeric-threshold with 400", async () => {
+    // "greater-than-or-equal" is not supported; only >=, <=, >, <
+    const response = await request(app)
+      .post("/api/simulations/test-rule")
+      .set(authenticated())
+      .send({
+        applicantData: { score: 80 },
+        rules: [
+          {
+            id: "r1",
+            name: "Score",
+            rule_type: "numeric-threshold",
+            target_field: "score",
+            operator: "greater-than-or-equal",
+            threshold_json: "75",
+          },
+        ],
+      });
+
+    expect(response.status).toBe(400);
+    expect(response.body.error).toMatch(/invalid/i);
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it("rejects unsupported operator for date-condition with 400", async () => {
+    // "before" is not in the supported set
+    const response = await request(app)
+      .post("/api/simulations/test-rule")
+      .set(authenticated())
+      .send({
+        applicantData: { joined: "2021-03-01" },
+        rules: [
+          {
+            id: "r1",
+            name: "Joined before cutoff",
+            rule_type: "date-condition",
+            target_field: "joined",
+            operator: "before",
+            threshold_json: JSON.stringify("2023-01-01"),
+          },
+        ],
+      });
+
+    expect(response.status).toBe(400);
+    expect(response.body.error).toMatch(/invalid/i);
+  });
+
+  it("rejects comparison operator on a required-field rule with 400", async () => {
+    // ">=" belongs to numeric/date; required-field only allows required, exists, =, !=
+    const response = await request(app)
+      .post("/api/simulations/test-rule")
+      .set(authenticated())
+      .send({
+        applicantData: { status: "active" },
+        rules: [
+          {
+            id: "r1",
+            name: "Status check",
+            rule_type: "required-field",
+            target_field: "status",
+            operator: ">=",
+            threshold_json: null,
+          },
+        ],
+      });
+
+    expect(response.status).toBe(400);
+    expect(response.body.error).toMatch(/invalid/i);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Duplicate rule IDs → 400
+  // ---------------------------------------------------------------------------
+
+  it("rejects duplicate rule IDs with 400", async () => {
+    const rule = {
+      id: "same-id",
+      name: "Rule A",
+      rule_type: "numeric-threshold",
+      target_field: "score",
+      operator: ">=",
+      threshold_json: "50",
+    };
+
+    const response = await request(app)
+      .post("/api/simulations/test-rule")
+      .set(authenticated())
+      .send({
+        applicantData: { score: 80 },
+        rules: [rule, { ...rule, name: "Rule B" }],
+      });
+
+    expect(response.status).toBe(400);
+    expect(response.body.error).toMatch(/invalid/i);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Empty rules array and malformed bodies → 400
+  // ---------------------------------------------------------------------------
+
+  it("rejects an empty rules array", async () => {
+    const response = await request(app)
+      .post("/api/simulations/test-rule")
+      .set(authenticated())
+      .send({ applicantData: { x: 1 }, rules: [] });
+
+    expect(response.status).toBe(400);
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it("rejects a request missing applicantData", async () => {
+    const response = await request(app)
+      .post("/api/simulations/test-rule")
+      .set(authenticated())
+      .send({
+        rules: [
+          {
+            id: "r1",
+            name: "Score",
+            rule_type: "numeric-threshold",
+            target_field: "score",
+            operator: ">=",
+            threshold_json: "50",
+          },
+        ],
+      });
+
+    expect(response.status).toBe(400);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Extra unsupported properties → 400 (strict schema)
+  // ---------------------------------------------------------------------------
+
+  it("rejects extra fields not part of the rule schema", async () => {
+    // The endpoint uses .strict() — unknown keys on a rule object are rejected.
+    // "status" and "evidence_passage" are not accepted on this endpoint.
+    const response = await request(app)
+      .post("/api/simulations/test-rule")
+      .set(authenticated())
+      .send({
+        applicantData: { score: 80 },
+        rules: [
+          {
+            id: "r1",
+            name: "Score",
+            rule_type: "numeric-threshold",
+            target_field: "score",
+            operator: ">=",
+            threshold_json: "50",
+            status: "validated",
+            evidence_passage: "some text",
+          },
+        ],
+      });
+
+    expect(response.status).toBe(400);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Simulation repository mocks are never called
+  // ---------------------------------------------------------------------------
+
+  it("does not invoke any simulation repository function", async () => {
+    await request(app)
+      .post("/api/simulations/test-rule")
+      .set(authenticated())
+      .send({
+        applicantData: { revenue: 200000 },
+        rules: [
+          {
+            id: "rev-rule",
+            name: "Revenue threshold",
+            rule_type: "numeric-threshold",
+            target_field: "revenue",
+            operator: ">=",
+            threshold_json: "100000",
+          },
+        ],
+      });
+
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.list).not.toHaveBeenCalled();
+    expect(mocks.get).not.toHaveBeenCalled();
+    expect(mocks.members).not.toHaveBeenCalled();
+    expect(mocks.audit).not.toHaveBeenCalled();
+  });
+});

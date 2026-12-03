@@ -14,14 +14,15 @@ Organisations make important decisions using policies, eligibility criteria, and
 
 A proposed policy change may alter who qualifies, who is rejected, or which cases require human review. Organisations need a way to examine these effects before introducing changes into live operations.
 
-ExecutionVerifier addresses this challenge through deterministic rule evaluation, explainable results, and isolated policy-impact simulations.
+ExecutionVerifier addresses this challenge through deterministic rule evaluation, explainable results, isolated policy-impact simulations, and an Independent Decision Testing panel for immediate stakeholder verification.
 
 ## The Solution
 
-ExecutionVerifier provides two principal capabilities:
+ExecutionVerifier provides three principal capabilities:
 
 1. **Decision verification:** Evaluate application data against structured policy rules and produce deterministic, explainable recommendations.
 2. **Policy impact testing:** Freeze a historical application cohort and evaluate it against a candidate policy snapshot in an isolated simulation environment.
+3. **Independent Decision Testing:** Test judge-supplied applicant data and rules immediately — without creating a simulation run or modifying any production record — and view PASS, FAIL, and MISSING_INFO results on demand.
 
 Simulation results are stored separately from production decision records. A simulation does not activate a candidate policy or create or modify production decisions.
 
@@ -38,6 +39,7 @@ Simulation results are stored separately from production decision records. A sim
 - **Simulation integrity:** Verify frozen inputs and snapshots using cryptographic hashes.
 - **Worker reliability:** Use controlled execution, leases, fencing, persistence, and reconciliation to manage simulation processing.
 - **Explainable simulation results:** Inspect individual application outcomes, rule results, and aggregate metrics.
+- **Independent Decision Testing:** Stateless rule evaluation panel for immediate stakeholder verification without side effects.
 - **Production separation:** Keep simulation records separate from live policy and decision operations.
 
 ## How It Works
@@ -51,7 +53,7 @@ Simulation results are stored separately from production decision records. A sim
    - `APPROVED` when applicable validated rules pass.
    - `DENIED` when a validated rule fails and no missing information requires escalation.
    - `ESCALATED` when information is missing or a rule requires human attention.
-5. An authorised reviewer can review an escalated decision and record an action with a reason.
+5. An authorised reviewer can review an escalated decision and record an action with a mandatory reason.
 6. The original machine recommendation remains preserved, while review outcomes and audit records are stored separately.
 
 ### Policy Change Impact Lab
@@ -64,31 +66,47 @@ Simulation results are stored separately from production decision records. A sim
 6. Reconciliation verifies execution consistency and calculates the final metrics.
 7. The administrator can inspect the results without activating the candidate policy.
 
+### Independent Decision Testing
+
+The Policy Change Impact Lab includes an **Independent Decision Testing** panel (Section 3 of the lab interface).
+
+An administrator supplies applicant data as JSON and defines one or more rules. The panel sends the request to `POST /api/simulations/test-rule` and displays the full rule-evaluation results immediately.
+
+This endpoint:
+- Forces all supplied rules to `validated` status for the test.
+- Runs the same deterministic evaluator used in production simulations.
+- Returns individual rule results (PASS, FAIL, MISSING_INFO), an overall recommendation, and detailed explanations.
+- Does **not** create a simulation run, write to any simulation table, or modify any production record.
+
+This allows administrators and judges to verify how specific rules would evaluate a given applicant without any effect on live data.
+
+> **Note:** The `independent-judge-testing/` directory in this repository contains an extended specification prepared for a potential future workspace. That extended specification is **not** implemented and is not part of this submission. The implemented feature is the Independent Decision Testing panel described above.
+
 ## Flagship Demonstration
 
-The completed demonstration uses a synthetic cohort of eight historical applications.
+The completed demonstration evaluated a candidate policy against a synthetic cohort of 13 historical applications (Greenleaf Community Innovation Fund, policy version 1).
 
 | Metric | Demonstration result |
 |---|---:|
-| Applications processed | 8 |
-| Completed | 8 |
+| Applications processed | 13 |
+| Completed | 13 |
 | Failed | 0 |
 | Pending | 0 |
-| Recommendation changes | 0 |
-| Rule evaluations | 48 |
-| PASS results | 40 |
-| FAIL results | 6 |
-| MISSING_INFO results | 2 |
+| Recommendation changes | 4 |
+| Rule evaluations | 78 |
+| PASS results | 71 |
+| FAIL results | 3 |
+| MISSING_INFO results | 4 |
 
-The eight applications produced the following recommendations under the candidate policy:
+The 13 applications produced the following recommendations under the candidate policy:
 
 | Recommendation | Applications |
 |---|---:|
-| APPROVED | 2 |
-| DENIED | 4 |
-| ESCALATED | 2 |
+| APPROVED | 7 |
+| DENIED | 3 |
+| ESCALATED | 3 |
 
-In this demonstration, the candidate policy produced no recommendation changes across the eight applications.
+The candidate policy produced **4 recommendation changes (30.77%)**: Case 5 APPROVED→ESCALATED, Case 11 ESCALATED→DENIED, Case 12 ESCALATED→APPROVED, Case 13 ESCALATED→APPROVED.
 
 These figures describe the synthetic demonstration cohort only. They are not evidence of performance on a real-world population.
 
@@ -112,6 +130,8 @@ These figures describe the synthetic demonstration cohort only. They are not evi
 ExecutionVerifier separates application decision operations from policy-impact simulation operations.
 
 The decision evaluation service provides deterministic rule evaluation. The simulation service uses frozen application and policy snapshots and delegates candidate evaluation to the existing deterministic evaluator.
+
+The Independent Decision Testing panel reuses the same deterministic evaluator in a stateless, side-effect-free path exposed at `POST /api/simulations/test-rule`.
 
 The simulation workflow uses separate simulation-owned database tables for:
 
@@ -163,6 +183,8 @@ Kiroween2026/
 
 The `.kiro` directory contains project specifications used during development.
 
+The `independent-judge-testing/` directory contains an extended specification that was prepared but not implemented. It is not part of this submission.
+
 ## Prerequisites
 
 Install the following before setting up the project:
@@ -200,10 +222,10 @@ PORT=3001
 DATABASE_URL=postgresql://USER:PASSWORD@HOST:5432/DATABASE?sslmode=require
 JWT_SECRET=replace_with_a_random_secret_at_least_32_characters_long
 
-ADMIN_USERNAME=admin
+ADMIN_USERNAME=choose_an_admin_username
 ADMIN_PASSWORD=replace_with_a_strong_password_at_least_12_characters
 
-REVIEWER_USERNAME=reviewer
+REVIEWER_USERNAME=choose_a_reviewer_username
 REVIEWER_PASSWORD=replace_with_a_different_strong_password_at_least_12_characters
 ```
 
@@ -213,25 +235,23 @@ Important:
 - Account passwords must contain at least 12 characters.
 - `DATABASE_URL` must point to a PostgreSQL database.
 - Keep database credentials and secret values private.
-- `ADMIN_USERNAME` and `REVIEWER_USERNAME` are optional; the application uses default usernames if they are omitted.
 - Do not commit `.env` or expose its contents.
 - The backend loads the root `.env` file when started from its package directory.
+- `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `REVIEWER_USERNAME`, and `REVIEWER_PASSWORD` are read when accounts are **created during seeding**. Changing these variables after accounts have already been created does not update the stored credentials. To log in, use the credentials that matched these variables at the time the accounts were seeded — not necessarily the values currently in `.env`.
 
 ## Database Setup
 
 ExecutionVerifier uses PostgreSQL for application persistence.
 
-Before starting the application with a new database:
+**Important limitation:** This repository does not currently provide a verified, complete fresh-database provisioning procedure. Setting up a new installation requires a separately verified schema-provisioning process before the application can start. No migration commands, schema creation commands, or seed commands are documented here, because none have been verified as a complete and safe general-purpose installation path.
 
-1. Provision a dedicated PostgreSQL database.
-2. Configure its connection string in the root `.env` file.
-3. Install the required base application schema using the approved database setup procedure.
-4. Verify that the required application tables exist before starting the application.
-5. Initialise demo data only when using a dedicated, newly provisioned demonstration database.
+Before attempting to run the application against a new database, verify independently that:
 
-**Important setup limitation:** The current repository contains an exported base schema creation function, but no verified application startup call or package script that invokes it. The simulation migration runner is specifically guarded for the development test database and must not be treated as a general-purpose production installation command.
+1. A dedicated PostgreSQL database has been provisioned.
+2. The required application schema exists in that database.
+3. The necessary user accounts and demo data have been created through a verified provisioning process.
 
-The backend `seed` command writes application data. It is not a schema migration or a read-only verification command. Do not run it against a production, recovery, or existing application database.
+Do not use the backend `seed` command against a production, recovery, or existing application database. It writes application data and is not a schema migration or a read-only verification command.
 
 ## Running the Application
 
@@ -243,17 +263,31 @@ pnpm dev
 
 The frontend and backend development servers start in parallel.
 
-Open the frontend:
+## Accessing the Application
+
+Open the frontend in a browser:
 
 **http://127.0.0.1:5173**
+
+Log in using the credentials that match the accounts present in the database. These are the username and password values that were active in `.env` when the accounts were created. If the `.env` values have changed since accounts were seeded, use the original values — the application validates credentials against what is stored in the database, not against the current environment variables.
 
 The backend API runs at:
 
 **http://localhost:3001**
 
-Health check:
+Health check (no authentication required):
 
 **http://localhost:3001/api/health**
+
+### Finding the Policy Change Impact Lab
+
+After logging in as an administrator:
+
+1. Navigate to the **Policy Change Impact Lab** section of the interface.
+2. The lab contains three sections:
+   - **Section 1 — Simulation Setup:** Select historical applications and prepare a candidate policy snapshot.
+   - **Section 2 — Simulation Runs:** View completed and in-progress simulation runs with their aggregate metrics.
+   - **Section 3 — Independent Decision Testing:** Supply applicant data as JSON, define one or more rules, and test them immediately without creating a simulation run.
 
 ## Automated Tests
 
@@ -275,7 +309,7 @@ Run the production build:
 pnpm build
 ```
 
-The backend test suite includes decision evaluation, simulation processing, integrity verification, persistence behaviour, worker operations, reconciliation, and HTTP route behaviour.
+The backend test suite includes decision evaluation, simulation processing, integrity verification, persistence behaviour, worker operations, reconciliation, HTTP route behaviour, and Independent Decision Testing.
 
 ## Simulation Worker
 
@@ -301,6 +335,7 @@ ExecutionVerifier is designed around controlled decision operations and isolated
 - Candidate policy snapshots are not automatically activated.
 - Simulation execution does not create or modify production decisions.
 - Simulation audit events preserve relevant execution history.
+- Independent Decision Testing is stateless and writes nothing to the database.
 - Deterministic evaluation does not depend on an external AI service.
 
 ## Current Development Status
@@ -314,12 +349,13 @@ The following capabilities have been implemented and verified:
 - Frozen simulation inputs and integrity checks.
 - Worker execution and persistence.
 - Failure handling and reconciliation.
-- Completed eight-application flagship demonstration.
+- Completed 13-application flagship demonstration with 4 recommendation changes.
+- **Independent Decision Testing** panel (`POST /api/simulations/test-rule`) in Section 3 of the Policy Change Impact Lab.
 
-**Independent Judge Testing Workspace:** This is a planned additional capability. It is not yet implemented or verified and should not be considered part of the currently completed demonstration.
+**Extended Independent Judge Testing Workspace:** The `independent-judge-testing/` directory contains a specification for a larger standalone workspace. That extended workspace has not been implemented and is not part of this submission. It is distinct from the implemented Independent Decision Testing panel described above.
 
 ## Project Objective
 
 ExecutionVerifier aims to make policy-driven decisions more transparent, testable, and accountable.
 
-By allowing organisations to examine proposed policy changes against frozen historical application data before implementation, the platform supports more informed policy decisions while preserving the separation between simulation and live operations.
+By allowing organisations to examine proposed policy changes against frozen historical application data before implementation, and by providing an Independent Decision Testing panel for immediate rule verification, the platform supports more informed policy decisions while preserving the separation between simulation and live operations.

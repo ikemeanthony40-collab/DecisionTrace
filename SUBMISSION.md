@@ -162,6 +162,17 @@ The simulation route test suite most recently passed all 34 tests. The broader s
 
 The live demonstration confirmed backend health, administrator access, completed simulation execution, result reconciliation, audit records and independent rule testing.
 
+### Public Judge Access
+
+**Application:** https://decision-trace-beige.vercel.app/
+
+**Backend health:** https://decisiontrace-api.onrender.com/api/health
+
+The public judge demonstration was verified on 3 December 2026. Administrator login, the completed 13-case synthetic simulation, and both passing and failing Independent Decision Testing examples were exercised in a private browser session.
+
+Judges should receive the login credentials privately. The demonstration uses an isolated judge database and synthetic application data; it is not a live production decision service.
+
+Deployment configuration, database identity checks, environment-variable precedence, and troubleshooting are documented in `DEPLOYMENT-RUNBOOK.md`.
 ### Project Scope
 
 The delivered application includes the deterministic decision-evaluation platform, policy governance, the Policy Change Impact Lab and the Independent Decision Testing panel described in this document.

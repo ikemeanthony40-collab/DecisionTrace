@@ -359,3 +359,17 @@ The following capabilities have been implemented and verified:
 ExecutionVerifier aims to make policy-driven decisions more transparent, testable, and accountable.
 
 By allowing organisations to examine proposed policy changes against frozen historical application data before implementation, and by providing an Independent Decision Testing panel for immediate rule verification, the platform supports more informed policy decisions while preserving the separation between simulation and live operations.
+
+## Public Judge Demonstration
+
+**Judge application:** https://decision-trace-beige.vercel.app/
+
+**Backend health check:** https://decisiontrace-api.onrender.com/api/health
+
+The public judge deployment was verified on 3 December 2026. The application loaded in a private browser session, administrator login succeeded, the completed 13-case synthetic simulation was visible, and Independent Decision Testing returned the expected passing and failing threshold results.
+
+Judges must receive login credentials through a private channel. Do not publish passwords or database credentials in this repository.
+
+The public demonstration uses a dedicated isolated judge database and synthetic cases. It is not a live production decision service.
+
+For deployment topology, environment-variable precedence, database identity checks, judge access, and login troubleshooting, see [DEPLOYMENT-RUNBOOK.md](DEPLOYMENT-RUNBOOK.md).

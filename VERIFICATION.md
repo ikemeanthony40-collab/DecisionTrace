@@ -205,7 +205,7 @@ The following items must remain clearly distinguished from completed and verifie
 
 3. **Production validation:** The flagship demonstration uses synthetic cases. No claim of live production portfolio validation is made.
 
-4. **Deployment verification:** A complete deployment to an independent production-like environment has not been recorded.
+4. **Deployment scope:** The public Vercel and Render judge demonstration deployment was verified on 3 December 2026, including health, administrator login, the completed 13-case simulation, and Independent Decision Testing. This verifies the judge demonstration environment, not a production decision deployment.
 
 5. **Frontend automated tests:** No frontend automated test suite is claimed in this verification record.
 

@@ -201,7 +201,7 @@ The project uses pnpm workspaces to manage its frontend and backend packages.
 Clone the repository using its current Git repository URL:
 
 ```powershell
-git clone <YOUR-REPOSITORY-URL> ExecutionVerifier
+git clone https://github.com/ikemeanthony40-collab/DecisionTrace ExecutionVerifier
 cd ExecutionVerifier
 ```
 
@@ -373,3 +373,21 @@ Judges must receive login credentials through a private channel. Do not publish 
 The public demonstration uses a dedicated isolated judge database and synthetic cases. It is not a live production decision service.
 
 For deployment topology, environment-variable precedence, database identity checks, judge access, and login troubleshooting, see [DEPLOYMENT-RUNBOOK.md](DEPLOYMENT-RUNBOOK.md).
+
+## Demo Video
+
+The project demonstration is available on YouTube:
+
+https://youtu.be/wCSoFQe_dCk
+
+The video demonstrates decision testing, policy-impact simulation, simulation results, and auditability.
+
+## Development with Kiro
+
+Kiro was used as an AI-assisted development environment during the development of ExecutionVerifier.
+
+The repository preserves the specification artefacts used to guide the work, including requirements, design documents, and implementation tasks for the core decision platform and the Policy Change Impact Lab.
+
+The development process used these specifications to structure implementation work and refine the application. The delivered system was then checked through automated tests, type verification, build checks, and live demonstration.
+
+The decision evaluation and policy simulation logic are deterministic application functionality; their rule outcomes do not depend on a live AI service.

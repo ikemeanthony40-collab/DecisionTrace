@@ -192,3 +192,19 @@ ExecutionVerifier is distributed under the MIT License. The repository contains 
 It gives organisations a controlled way to ask an essential question before changing a live decision system:
 
 *What would this policy change actually do to the cases we have already seen?*
+
+### Demo Video
+
+**YouTube demonstration:** https://youtu.be/wCSoFQe_dCk
+
+The demonstration presents the implemented application, including Independent Decision Testing, the completed 13-case Policy Change Impact simulation, recommendation changes, integrity hashes, and the simulation audit trail.
+
+### How Kiro Was Used
+
+Kiro was used as an AI-assisted development environment for ExecutionVerifier.
+
+The project repository includes Kiro specification artefacts for the core decision platform and the Policy Change Impact Lab. These include requirements, architecture and design material, and implementation task breakdowns.
+
+The specifications provided a structured basis for planning and implementing the application's decision-evaluation and policy-simulation capabilities. Development was iterative, with implementation checks including automated tests, TypeScript verification, build checks, and live demonstration.
+
+The final decision evaluation and simulation processes are deterministic. They do not require a live AI service to calculate rule outcomes.
